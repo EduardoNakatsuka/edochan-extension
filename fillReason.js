@@ -26,13 +26,22 @@ async function waitNoGlobalLoading() {
 async function waitManhourButtonReady() {
   await waitNoGlobalLoading();
 
-  await waitFor(() => {
-    const btn = findManhourOpenButtonOnDayPage();
-    if (!btn) return false;
-    return !btn.disabled;
-  }, { timeout: 2000, name: "工数 入力 button enabled" });
+  const btn = await waitFor(
+    () => findManhourOpenButtonOnDayPage(),
+    {
+      timeout: 5000,
+      name: "工数 入力 button found",
+    }
+  );
 
-  // one more global settle
+  await waitFor(
+    () => !btn.disabled && btn.getAttribute("aria-disabled") !== "true",
+    {
+      timeout: 5000,
+      name: "工数 入力 button enabled",
+    }
+  );
+
   await waitNoGlobalLoading();
 }
 
@@ -92,12 +101,24 @@ async function waitSpinnerGone(root = document, { timeout = 20000 } = {}) {
   );
 }
 
+// function click(el) {
+//   if (!el) throw new Error("click(): element is null");
+//   el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+//   el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+//   el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+//   el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+//   el.click();
+// }
+
+
 function click(el) {
   if (!el) throw new Error("click(): element is null");
-  el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-  el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-  el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+  el.scrollIntoView?.({
+    block: "center",
+    inline: "nearest",
+  });
+
   el.click();
 }
 
@@ -231,39 +252,70 @@ function openComboFromInput(input) {
   input.focus();
 }
 
-async function selectOption() {
-  await sleep(250);
-  const menu = document.querySelector('[role="menu"]');
-  if (!menu) throw new Error("selectOption: menu not found");
+async function selectOption(input) {
+  if (!input?.id) {
+    throw new Error("selectOption: input has no id");
+  }
 
-  const option = [...menu.querySelectorAll('li[role="option"]')].find((li) => {
-    const t = li.textContent.trim();
-    return t === "自己研鑽や学習目的" || t === "社内会議";
-  });
+  // Each menu tells us which input opened it via aria-labelledby
+  const menu = await waitFor(
+    () =>
+      document.querySelector(
+        `[role="menu"][aria-labelledby="${CSS.escape(input.id)}"]`
+      ),
+    {
+      timeout: 5000,
+      name: `menu for ${input.name || input.id}`,
+    }
+  );
 
-  if (!option) throw new Error("selectOption: option not found");
-  click(option);
+  const option = await waitFor(
+    () =>
+      [...menu.querySelectorAll('li[role="option"]')].find((li) => {
+        const text = li.textContent?.trim();
 
-  await sleep(250);
+        return (
+          text === "自己研鑽や学習目的" ||
+          text === "社内会議"
+        );
+      }),
+    {
+      timeout: 5000,
+      name: `PC log reason option for ${input.name || input.id}`,
+    }
+  );
+
+  uiLog(`PCログ: selecting "${option.textContent.trim()}"`);
+
+  option.click();
+
+  // Wait until React actually commits the selection
+  await waitFor(
+    () => (input.value || "").trim().length > 0,
+    {
+      timeout: 3000,
+      name: `PC log reason committed for ${input.name || input.id}`,
+    }
+  );
 }
 
 async function selectOptionByText(text) {
-  await waitFor(() => document.querySelector('[role="menu"]'), { name: "menu open" });
-
-  const menu = document.querySelector('[role="menu"]');
-  const option = [...menu.querySelectorAll('li[role="option"]')].find(
-    (li) => li.textContent.trim() === text
+  // Don't merely wait for the menu shell.
+  // Wait until the ACTUAL desired option has rendered.
+  const option = await waitFor(
+    () =>
+      [...document.querySelectorAll('li[role="option"]')].find(
+        (li) => isVisible(li) && li.textContent?.trim() === text
+      ),
+    {
+      timeout: 5000,
+      name: `option "${text}"`,
+    }
   );
 
-  if (!option) {
-    const available = [...menu.querySelectorAll('li[role="option"]')].map((li) =>
-      li.textContent.trim()
-    );
-    throw new Error(`Option "${text}" not found. Available: ${available.join(" / ")}`);
-  }
-
   click(option);
-  await sleep(50);
+
+  await sleep(100);
 }
 
 // ---------- idempotent checks ----------
@@ -296,54 +348,120 @@ function arePcLogReasonsAlreadySet() {
   return inputs.every((i) => (i.value || "").trim().length > 0);
 }
 
-function isManhourAlreadyFilledOnDayPage() {
-  const header = [...document.querySelectorAll("h4")].find((h) => h.textContent?.trim() === "工数");
-  if (!header) return false;
+function getManhourBlock() {
+  const header = [...document.querySelectorAll("h4")].find((h) =>
+    h.textContent?.trim().startsWith("工数")
+  );
 
-  const block =
+  if (!header) return null;
+
+  return (
     header.closest("div.flex.flex-col") ||
     header.parentElement?.parentElement ||
-    header.parentElement;
+    header.parentElement
+  );
+}
+
+function isManhourAlreadyFilledOnDayPage() {
+  const block = getManhourBlock();
 
   if (!block) return false;
 
-  if (block.textContent.includes("入力された工数はありません")) return false;
-  return true;
+  return !block.textContent.includes("入力された工数はありません");
 }
 
+
 // ---------- base actions ----------
-function fillWorkingHours() {
-  const input = document.querySelector('input[name="generalClockPunches.0.punchedAt"]');
-  const input2 = document.querySelector('input[name="generalClockPunches.1.punchedAt"]');
-  if (!input || !input2) throw new Error("勤務時間 input not found");
+function setInputValue(input, value) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value"
+  )?.set;
 
-  input.value = "09:0" + Math.floor(Math.random() * 10);
-  input.setAttribute("value", input.value);
-  input.dispatchEvent(new PointerEvent("focusout", { bubbles: true }));
+  setter?.call(input, value);
 
-  input2.value = "18:0" + Math.floor(Math.random() * 10);
-  input2.setAttribute("value", input2.value);
-  input2.dispatchEvent(new PointerEvent("focusout", { bubbles: true }));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function fillWorkingHours() {
+  const input = document.querySelector(
+    'input[name="generalClockPunches.0.punchedAt"]'
+  );
+
+  const input2 = document.querySelector(
+    'input[name="generalClockPunches.1.punchedAt"]'
+  );
+
+  if (!input || !input2) {
+    throw new Error("勤務時間 input not found");
+  }
+
+  setInputValue(
+    input,
+    `09:0${Math.floor(Math.random() * 10)}`
+  );
+
+  input.focus();
+  input.blur();
+
+  await sleep(100);
+
+  setInputValue(
+    input2,
+    `18:0${Math.floor(Math.random() * 10)}`
+  );
+
+  input2.focus();
+  input2.blur();
+
+  // Click/focus somewhere outside the time inputs,
+  // so Bakuraku definitely processes the finished values.
+  document.body.focus?.();
+
+  await waitDomStable({ ms: 300 }).catch(() => {});
 }
 
 async function fillPcLogReasons() {
-  const inputs = document.querySelectorAll('input[name*="pcLogDiscrepancy"]');
+  const inputs = document.querySelectorAll(
+    'input[name*="pcLogDiscrepancy"]'
+  );
+
   for (const input of inputs) {
     openComboFromInput(input);
-    await selectOption();
+    await selectOption(input);
     await sleep(80);
   }
 }
 
 async function fillAttendancePattern() {
-  const input =
-    document.querySelector('input[placeholder="出勤パターンを選択"]') ||
-    document.querySelector("input#_r_i3_");
+  const input = document.querySelector(
+    'input[placeholder="出勤パターンを選択"]'
+  );
 
-  if (!input) throw new Error("出勤パターン input not found");
+  if (!input) {
+    throw new Error("出勤パターン input not found");
+  }
 
   openComboFromInput(input);
+
+  await waitFor(
+    () => input.getAttribute("aria-expanded") === "true",
+    {
+      timeout: 3000,
+      name: "出勤パターン dropdown open",
+    }
+  );
+
   await selectOptionByText("🏠リモート出勤");
+
+  await waitFor(
+    () => input.value?.trim() === "🏠リモート出勤",
+    {
+      timeout: 3000,
+      name: "出勤パターン value committed",
+    }
+  );
 }
 
 // ---------- modal helpers ----------
@@ -373,19 +491,23 @@ function findRemaining100Button(modal) {
 }
 
 function findManhourOpenButtonOnDayPage() {
-  const header = [...document.querySelectorAll("h4")].find((h) => h.textContent?.trim() === "工数");
-  if (!header) return null;
-
-  const container =
-    header.closest("div.flex.flex-col") ||
-    header.parentElement?.parentElement ||
-    header.parentElement;
-
-  if (!container) return null;
+  const buttons = [...document.querySelectorAll("button")];
 
   return (
-    [...container.querySelectorAll("button")].find((b) => b.textContent?.trim().startsWith("入力")) ||
-    null
+    buttons.find((button) => {
+      if (button.textContent?.trim() !== "入力") return false;
+
+      // walk upward and make sure this 入力 belongs to the 工数 section
+      let parent = button.parentElement;
+
+      for (let i = 0; parent && i < 5; i++, parent = parent.parentElement) {
+        if (parent.textContent?.includes("工数入力")) {
+          return true;
+        }
+      }
+
+      return false;
+    }) || null
   );
 }
 
@@ -396,32 +518,28 @@ function hasManhourRows(modal) {
 }
 
 async function openManhourModal() {
-  const btn = findManhourOpenButtonOnDayPage();
-  if (!btn) throw new Error("工数の「入力」ボタンが見つからない（工数ブロック内）");
+  const btn = await waitFor(
+    () => findManhourOpenButtonOnDayPage(),
+    {
+      timeout: 5000,
+      name: "工数 入力 button",
+    }
+  );
 
-  click(btn);
+  console.log("[manhour] clicking:", btn);
 
-  await waitFor(() => getTopmostModal(), { name: "any modal-content" });
+  btn.click();
 
-  const modal = await waitFor(() => {
-    const m = getTopmostModal();
-    return modalLooksLikeManhour(m) ? m : null;
-  }, { timeout: 15000, name: "manhour modal-content" });
-
-  // spinner may be global
-  await waitSpinnerGone(document);
-  await waitSpinnerGone(modal);
-
-  // modal ready gate: OK exists + (slider or remaining or text)
-  await waitFor(() => {
-    const ok = findOkButton(modal);
-    const slider = modal.querySelector('input[type="range"][aria-label="percentage-slider"]');
-    const remaining = findRemaining100Button(modal);
-    return ok && (slider || remaining || modal.textContent.includes("残り"));
-  }, { timeout: 20000, name: "manhour modal ready" });
-
-  await waitSpinnerGone(document);
-  await waitSpinnerGone(modal);
+  const modal = await waitFor(
+    () => {
+      const m = getTopmostModal();
+      return modalLooksLikeManhour(m) ? m : null;
+    },
+    {
+      timeout: 10000,
+      name: "工数登録 modal",
+    }
+  );
 
   return modal;
 }
@@ -492,35 +610,38 @@ function checkAndCloseModal() {
   }
 }
 
+
+function findErrorDayRow() {
+  return [...document.querySelectorAll("tbody tr")].find((tr) =>
+    tr.querySelector(".fa-triangle-exclamation")
+  );
+}
+
+
 // ---------- navigation / day open ----------
 async function openNextErrorDay() {
-  const table = document.querySelector(".table-fixed");
-  if (!table) throw new Error("table-fixed not found");
+  const tr = findErrorDayRow();
 
-  const svg = table.querySelector(".fa-triangle-exclamation");
-  if (!svg) throw new Error("no triangle-exclamation found");
+  if (!tr) {
+    throw new Error("no attendance error row found");
+  }
 
-  const tr = svg.closest("tr");
-  if (!tr) throw new Error("row not found");
-
-  const btn = tr.querySelector(".btn-primary");
-  if (!btn) throw new Error("row btn-primary not found");
-
-  click(btn);
+  click(tr);
 
   await sleep(250);
   await waitSpinnerGone(document);
 
   await waitFor(
     () => document.querySelector('div[role="tabpanel"][aria-hidden="false"]'),
-    { timeout: 15000, name: "day detail tabpanel visible" }
+    {
+      timeout: 15000,
+      name: "day detail tabpanel visible",
+    }
   );
 }
 
 function hasNextErrorDay() {
-  const table = document.querySelector(".table-fixed");
-  if (!table) return false;
-  return !!table.querySelector(".fa-triangle-exclamation");
+  return !!findErrorDayRow();
 }
 
 async function clickApplyBottomBar() {
@@ -549,13 +670,31 @@ async function clickApplyBottomBar() {
   await waitNoGlobalLoading();
 }
 
+async function waitForPcLogReasonsToAppear() {
+  await waitFor(
+    () =>
+      document.querySelectorAll(
+        'input[name*="pcLogDiscrepancy"]'
+      ).length > 0,
+    {
+      timeout: 5000,
+      name: "PCログ reason inputs",
+    }
+  );
+}
+
 // ---------- idempotent step wrappers ----------
 async function stepFillWorkingHours() {
   if (areWorkingHoursAlreadySet()) {
     uiLog("↪ skip: 勤務時間 already set");
     return;
   }
-  fillWorkingHours();
+
+  await fillWorkingHours();
+
+  await waitForPcLogReasonsToAppear().catch(() => {
+    uiLog("PCログ reasons did not appear after hours");
+  });
 }
 
 async function stepFillPcLogReasons() {
@@ -593,7 +732,7 @@ async function runSteps(steps, startIndex = 0) {
     uiLog(`→ ${step.id}: ${step.title}`);
 
     try {
-      debugger;
+      // debugger;
       await step.run();
       uiLog(`✓ done: ${step.id}`);
     } catch (e) {
