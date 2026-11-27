@@ -8,10 +8,10 @@ chrome.commands.onCommand.addListener((command) => {
         target: { tabId: tabId },
         files: ['fillDays.js']
       });
-    } else if (command === "fill_day") {
+    } else if (command === "fill_reason") {
       chrome.scripting.executeScript({
         target: { tabId: tabId },
-        files: ['fillDay.js']
+        files: ['fillReason.js']
       });
     }
   });

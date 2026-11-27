@@ -511,11 +511,11 @@ function findManhourOpenButtonOnDayPage() {
   );
 }
 
-function hasManhourRows(modal) {
-  return !!modal.querySelector(
-    ".flex.justify-between.items-center.px-4.py-3.border-b.border-primary"
-  );
-}
+// function hasManhourRows(modal) {
+//   return !!modal.querySelector(
+//     ".flex.justify-between.items-center.px-4.py-3.border-b.border-primary"
+//   );
+// }
 
 async function openManhourModal() {
   const btn = await waitFor(
@@ -544,42 +544,53 @@ async function openManhourModal() {
   return modal;
 }
 
+function getManhourTotal(modal) {
+  return [
+    ...modal.querySelectorAll(
+      'input[type="range"][aria-label="percentage-slider"]'
+    ),
+  ].reduce((sum, slider) => {
+    return sum + Number(slider.value || 0);
+  }, 0);
+}
+
 async function ensureManhourIs100AndSubmit(modal) {
-  const okBtn = await waitFor(() => findOkButton(modal), { name: "OK button" });
+  const okBtn = await waitFor(
+    () => findOkButton(modal),
+    {
+      timeout: 3000,
+      name: "manhour OK button",
+    }
+  );
 
-  let remainingBtn = null;
-  try {
-    remainingBtn = await waitFor(() => findRemaining100Button(modal), {
-      timeout: 4000,
-      name: "残り100% button (optional)",
-    });
-  } catch (_) {
-    remainingBtn = null;
+  const total = getManhourTotal(modal);
+
+  uiLog(`工数: current total = ${total}%`);
+
+  if (total !== 100) {
+    throw new Error(`工数 total is ${total}%, expected 100%`);
   }
 
-  if (remainingBtn && !remainingBtn.disabled) {
-    uiLog("工数: clicking 残り100%");
-    click(remainingBtn);
-    await waitSpinnerGone(document);
-    await waitSpinnerGone(modal);
-  } else {
-    uiLog("工数: 残り100% missing/disabled → assuming already 100%");
-  }
-
-  await waitFor(() => !okBtn.disabled, { name: "OK enabled" });
+  await waitFor(
+    () => !okBtn.disabled,
+    {
+      timeout: 3000,
+      name: "manhour OK enabled",
+    }
+  );
 
   uiLog("工数: clicking OK");
-  click(okBtn);
 
-  await sleep(150);
-  await waitSpinnerGone(document);
+  // one click only
+  okBtn.click();
 
-  await waitFor(() => {
-    const top = getTopmostModal();
-    return !top || !modalLooksLikeManhour(top);
-  }, { timeout: 20000, name: "manhour modal close" });
-
-  await sleep(300);
+  await waitFor(
+    () => !document.body.contains(modal) || !isVisible(modal),
+    {
+      timeout: 5000,
+      name: "manhour modal close",
+    }
+  );
 }
 
 async function fillManhour100() {
@@ -587,14 +598,16 @@ async function fillManhour100() {
 
   const modal = await openManhourModal();
 
-  await waitFor(() => hasManhourRows(modal) || modal.textContent.includes("プロジェクト名"), {
-    timeout: 800,
-    name: "manhour rows/header",
-  });
-
-  if (!hasManhourRows(modal)) {
-    throw new Error("工数の行が無い（未設定）→ セットアップ必要");
-  }
+  await waitFor(
+    () =>
+      modal.querySelectorAll(
+        'input[type="range"][aria-label="percentage-slider"]'
+      ).length > 0,
+    {
+      timeout: 5000,
+      name: "manhour sliders",
+    }
+  );
 
   await ensureManhourIs100AndSubmit(modal);
 
@@ -620,24 +633,36 @@ function findErrorDayRow() {
 
 // ---------- navigation / day open ----------
 async function openNextErrorDay() {
-  const tr = findErrorDayRow();
-
-  if (!tr) {
-    throw new Error("no attendance error row found");
-  }
-
-  click(tr);
-
-  await sleep(250);
-  await waitSpinnerGone(document);
-
-  await waitFor(
-    () => document.querySelector('div[role="tabpanel"][aria-hidden="false"]'),
+  const row = await waitFor(
+    () => findErrorDayRow(),
     {
-      timeout: 15000,
-      name: "day detail tabpanel visible",
+      timeout: 10000,
+      name: "attendance error row",
     }
   );
+
+  row.scrollIntoView({
+    block: "center",
+    inline: "nearest",
+  });
+
+  row.click();
+
+  await waitFor(
+    () => {
+      const panel = document.querySelector(
+        'div[role="tabpanel"][aria-hidden="false"]'
+      );
+
+      return panel && isVisible(panel);
+    },
+    {
+      timeout: 10000,
+      name: "day detail opened",
+    }
+  );
+
+  await waitDomStable({ ms: 250 }).catch(() => {});
 }
 
 function hasNextErrorDay() {
@@ -771,10 +796,27 @@ async function runOneDayFlow({ startIndex = 0 } = {}) {
   }
 }
 
+async function waitForDayDetailClosed() {
+  await waitFor(
+    () => {
+      const panel = document.querySelector(
+        'div[role="tabpanel"][aria-hidden="false"]'
+      );
+
+      return !panel || !isVisible(panel);
+    },
+    {
+      timeout: 10000,
+      name: "day detail closed",
+    }
+  );
+
+  await waitDomStable({ ms: 300 }).catch(() => {});
+}
+
 // ---------- multi-day loop ----------
 async function runNextDayOnce() {
   await openNextErrorDay();
-  await waitSpinnerGone(document);
 
   await stepFillWorkingHours();
   await stepFillPcLogReasons();
@@ -783,11 +825,12 @@ async function runNextDayOnce() {
 
   await clickApplyBottomBar();
 
-  await sleep(250);
-  checkAndCloseModal();
+  // IMPORTANT:
+  // wait until the current day's drawer is really gone
+  await waitForDayDetailClosed();
 
-  await sleep(400);
-  // await waitSpinnerGone(document);
+  // let the monthly table refresh
+  await waitDomStable({ ms: 400 }).catch(() => {});
 }
 
 async function runAllDays({ maxDays = 31 } = {}) {
@@ -803,6 +846,8 @@ async function runAllDays({ maxDays = 31 } = {}) {
       return;
     }
 
+    await waitDomStable({ ms: 300 }).catch(() => {});
+
     if (!hasNextErrorDay()) {
       uiLog("No more warning days found. Done 🎉");
       uiSetStatus("Done");
@@ -811,11 +856,14 @@ async function runAllDays({ maxDays = 31 } = {}) {
     }
 
     uiLog(`\n===== Day ${i + 1} =====`);
+
     try {
       await runNextDayOnce();
-      await sleep(300);
     } catch (e) {
-      uiLog(`Loop failed on Day ${i + 1}: ${String(e?.message || e)}`);
+      uiLog(
+        `Loop failed on Day ${i + 1}: ${String(e?.message || e)}`
+      );
+
       uiSetStatus("Failed");
       uiSetRetryEnabled(true);
       throw e;

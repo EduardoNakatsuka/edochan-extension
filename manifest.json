@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "EdoChanDay",
-  "description": "Picks and fills an EdoChan worked day.",
-  "version": "1.0",
+  "name": "EdoChanDay2.0",
+  "description": "Fixes for new EdoChan Day 2.0",
+  "version": "2.0",
   "icons": {
     "16": "images/icon-16.png",
     "32": "images/icon-32.png",
@@ -22,19 +22,19 @@
   },
   "permissions": ["scripting", "activeTab"],
   "commands": {
-    "fill_day": {
+    "fill_reason": {
       "suggested_key": {
         "default": "Ctrl+X",
         "mac": "Command+X"
       },
-      "description": "Fill the current page with an EdoChan worked day"
+      "description": "Fill the day with a reason"
     },
     "pick_day": {
       "suggested_key": {
         "default": "Ctrl+Z",
         "mac": "Command+Z"
       },
-      "description": "Pick an EdoChan day"
+      "description": "Pick a day with errors"
     }
   }
 }
